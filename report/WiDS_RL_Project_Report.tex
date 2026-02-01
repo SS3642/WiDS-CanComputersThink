@@ -1,0 +1,236 @@
+% Build from this folder:  pdflatex WiDS_RL_Project_Report.tex  (run twice for the contents page)
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.3cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,amssymb,graphicx,booktabs,tabularx,enumitem,xcolor}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{../figures/}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.55em}
+\setlist{itemsep=0.2em,topsep=0.3em}
+\newcommand{\code}[1]{\texttt{#1}}
+\definecolor{boxgray}{gray}{0.94}
+\newcommand{\keybox}[1]{\par\noindent\colorbox{boxgray}{\parbox{\dimexpr\linewidth-2\fboxsep}{#1}}\par}
+
+\title{\textbf{Can Computers Think?}\\[0.3em]\large Reinforcement learning from multi-armed bandits to the 15-puzzle\\[0.2em]\normalsize Winter in Data Science (WiDS), IIT Bombay}
+\author{Sanidhya Saraf}
+\date{Project report}
+
+\begin{document}
+\maketitle
+
+\keybox{\textbf{In one paragraph.} Over four weeks I implemented the core ideas of reinforcement learning (RL) from scratch in Python. Week 1 studies the exploration problem on a 10-armed bandit (greedy, $\epsilon$-greedy, optimistic initial values, UCB). Week 2 writes three environments as Markov decision processes (MDPs) and checks Frozen Lake against Gymnasium. Week 3 solves two classic problems exactly with dynamic programming (policy iteration on Jack's Car Rental, value iteration on the Gambler's Problem). Week 4 trains a tabular Q-learning agent on the 15-puzzle with a curriculum; it solves 98\% of boards scrambled 10 moves from the goal, in solutions within 1\% of optimal on average, and I explain exactly why it cannot go much deeper.}
+
+\tableofcontents
+
+\section{Reinforcement learning in one page}
+
+An \textbf{agent} interacts with an \textbf{environment} in discrete steps. At step $t$ it sees a state $S_t$, picks an action $A_t$, and receives a reward $R_{t+1}$ and the next state $S_{t+1}$. The goal is to maximise the expected \textbf{return}
+\[
+G_t = R_{t+1} + \gamma R_{t+2} + \gamma^2 R_{t+3} + \cdots, \qquad 0 \le \gamma \le 1 .
+\]
+A \textbf{policy} $\pi(a \mid s)$ says how the agent acts. Its \textbf{value functions} measure how good states and actions are under it:
+\[
+v_\pi(s) = \mathbb{E}_\pi[G_t \mid S_t = s], \qquad q_\pi(s,a) = \mathbb{E}_\pi[G_t \mid S_t = s, A_t = a].
+\]
+Everything in this project is a way of estimating these values and acting greedily with respect to them. The three ideas that recur:
+\begin{itemize}
+\item \textbf{Exploration versus exploitation} (Week 1): to find the best action you must sometimes try actions that currently look worse.
+\item \textbf{Bellman equations} (Weeks 2 and 3): the value of a state equals the expected immediate reward plus the discounted value of where you land next. If the model is known, this can be solved directly.
+\item \textbf{Learning from experience} (Week 4): if the model is not used, the same Bellman relation can be applied to sampled transitions, one step at a time (temporal-difference learning, here Q-learning).
+\end{itemize}
+
+\section{Week 1: Multi-armed bandits}
+\textit{Notebook: \code{01\_multi\_armed\_bandits.ipynb}}
+
+\subsection{The problem}
+There are $k = 10$ arms. Arm $a$ pays a reward drawn from $\mathcal{N}(\mu_a, 1)$, where the true means $\mu_a$ are drawn uniformly from $[-2, 2]$ and are hidden from the agent. Each run lasts 1000 pulls. Because one run is very noisy, every curve averages \textbf{300 independent bandit problems}. Two measures are reported: the average reward at each step, and the percentage of runs in which the agent picked the truly best arm.
+
+\subsection{How the estimates are learned}
+The agent keeps an estimate $Q(a)$ of each arm's mean. After pulling arm $a$ and seeing reward $R$:
+\[
+Q(a) \leftarrow Q(a) + \alpha\,\big(R - Q(a)\big).
+\]
+With $\alpha = 1/N(a)$ (where $N(a)$ counts pulls of $a$) this is exactly the running average of all rewards from that arm, computed without storing them. A constant $\alpha$ instead weights recent rewards more, which matters for optimistic initial values below.
+
+\subsection{The four strategies}
+\begin{itemize}
+\item \textbf{Greedy:} always pull $\arg\max_a Q(a)$, ties broken at random.
+\item \textbf{$\epsilon$-greedy:} with probability $\epsilon$ pull a random arm, otherwise act greedily.
+\item \textbf{Optimistic initial values:} greedy, but every $Q(a)$ starts at $Q_1 = 10$, far above any real mean, with constant $\alpha = 0.1$. Each arm disappoints when tried, so the agent is pushed to try them all.
+\item \textbf{Upper Confidence Bound (UCB):} pull $\arg\max_a \big[Q(a) + c\sqrt{\ln t / N(a)}\big]$ with $c = 2$, trying every arm once first. The bonus is large for arms that are rarely tried, so exploration is directed at uncertain arms instead of being random.
+\end{itemize}
+
+\subsection{Results}
+\begin{center}
+\includegraphics[width=\linewidth]{bandit_greedy_vs_eps.png}
+\end{center}
+\begin{center}
+\begin{tabular}{lcc}
+\toprule
+Strategy & Mean reward over 1000 steps & Best arm chosen, last 100 steps \\
+\midrule
+Greedy ($\epsilon = 0$) & 1.186 & 33.3\% \\
+$\epsilon = 0.01$ & 1.369 & 56.0\% \\
+$\epsilon = 0.1$ & 1.412 & 74.2\% \\
+$\epsilon = 0.5$ & 0.814 & 48.8\% \\
+UCB, $c = 2$ & 1.497 & see figure below \\
+\bottomrule
+\end{tabular}
+\end{center}
+Greedy commits to whichever arm happened to look good early and never revisits the others, so it finds the best arm in only a third of the runs. A small amount of exploration fixes this. Too much exploration ($\epsilon = 0.5$) wastes half of all pulls.
+
+\textbf{Which $\epsilon$ is best?} Sweeping $\epsilon$ gives a flat top: $\epsilon = 0.02$, $0.05$ and $0.1$ score 1.429, 1.422 and 1.431, then performance drops steadily (0.792 at $\epsilon = 0.5$, and $-0.023$ at $\epsilon = 1$, which is pure random play). The best value depends on the horizon: with more steps a smaller $\epsilon$ wins, because exploration is only needed early.
+\begin{center}
+\includegraphics[width=0.62\linewidth]{bandit_eps_sweep.png}
+\end{center}
+
+\textbf{Optimistic initial values.} Over the last 100 steps the optimistic greedy agent picks the best arm 82.9\% of the time, against 68.6\% for $\epsilon$-greedy with $\epsilon = 0.1$ (both with $\alpha = 0.1$). It starts badly, because it is busy trying every arm, then overtakes. The early spike is a known effect: after all arms have been tried once, the best arm is often the least disappointed and gets picked by many runs at the same step. One limitation: this trick only explores at the start, so it would not help if the arm means changed over time.
+\begin{center}
+\includegraphics[width=0.66\linewidth]{bandit_optimistic.png}
+\end{center}
+
+\textbf{UCB} earns the highest mean reward (1.497 against 1.412 for $\epsilon$-greedy) because it stops exploring arms it is already confident are bad, while $\epsilon$-greedy keeps pulling them at random forever.
+\begin{center}
+\includegraphics[width=\linewidth]{bandit_ucb.png}
+\end{center}
+
+\section{Week 2: Writing environments as MDPs}
+\textit{Notebook: \code{02\_mdp\_modelling.ipynb}}
+
+A finite MDP is a set of states $\mathcal{S}$, actions $\mathcal{A}$, transition probabilities $p(s', r \mid s, a)$ and a discount $\gamma$. I stored each MDP as a Python dictionary in the format OpenAI Gym uses:
+\begin{center}
+\code{mdp[state][action] = [(probability, next\_state, reward, done), ...]}
+\end{center}
+Terminal states loop back to themselves with reward 0 for every action.
+
+\begin{itemize}
+\item \textbf{Bandit Walk:} three states in a row, 1 is the start, 0 and 2 are terminal. Deterministic; only (1, Right, 2) pays +1.
+\item \textbf{Slippery Walk Five:} seven states, 0 and 6 terminal, start at 3. An action goes the intended way with probability $1/2$, stays put with $1/3$ and goes backwards with $1/6$. Entering state 6 pays +1, so the two rewarding tuples are (5, Right, 6) and (5, Left, 6), the second through a backwards slip. The table is generated by code so every row follows the same rule.
+\item \textbf{Frozen Lake:} a $4 \times 4$ grid, holes at 5, 7, 11, 12, goal at 15 (+1). The ice is slippery: the agent moves in the intended direction with probability $1/3$ and in each of the two perpendicular directions with probability $1/3$; bumping into a wall leaves it in place.
+\end{itemize}
+
+\textbf{Checking the model.} The notebook verifies that every outcome list sums to probability 1, and compares Frozen Lake against Gymnasium's \code{FrozenLake-v1} transition by transition (Gymnasium numbers the actions 0 = Left, 1 = Down, 2 = Right, 3 = Up). All 64 state-action pairs match.
+
+\section{Week 3: Dynamic programming}
+\textit{Notebook: \code{03\_dynamic\_programming.ipynb}}
+
+When the model is known, values can be computed exactly from the Bellman equations.
+
+\textbf{Policy iteration} repeats two steps until the policy stops changing:
+\begin{enumerate}
+\item \textit{Evaluation:} sweep over all states with $V(s) \leftarrow \sum_{s',r} p(s',r \mid s,\pi(s))\,[r + \gamma V(s')]$ until the largest change is below $10^{-4}$.
+\item \textit{Improvement:} set $\pi(s) \leftarrow \arg\max_a \sum_{s',r} p(s',r \mid s,a)\,[r + \gamma V(s')]$.
+\end{enumerate}
+The policy improvement theorem guarantees each new policy is at least as good as the old one, and a finite MDP has finitely many policies, so the loop ends at an optimal policy. One practical detail: I only change an action when the new one is strictly better (by more than $10^{-9}$). Otherwise two equally good actions can swap back and forth and the loop never ends.
+
+\textbf{Value iteration} merges the two steps into one update, $V(s) \leftarrow \max_a \sum_{s',r} p(s',r \mid s,a)\,[r + \gamma V(s')]$, and reads off the greedy policy at the end.
+
+\subsection{Jack's Car Rental (Sutton and Barto, Example 4.2)}
+Jack runs two locations with at most 20 cars each. Each rented car earns \$10. Overnight he may move up to 5 cars between them at \$2 per car. Requests are Poisson with means 3 and 4, returns Poisson with means 3 and 2, and returned cars can be rented from the next day; $\gamma = 0.9$.
+
+\begin{itemize}
+\item \textbf{State:} cars at each location at the end of the day, $21 \times 21 = 441$ states. \textbf{Action:} cars moved from location 1 to 2, from $-5$ to $+5$.
+\item \textbf{Computing the expectation:} for a state and action, the code loops over all request pairs $(r_1, r_2)$, credits $\$10 \times$ the cars actually rented, and handles all return pairs at once with a NumPy outer product of the two Poisson tables. Counts are capped at 20. The Poisson distributions are cut at 10 and renormalised; the mass beyond 10 is under 0.3\%, so this barely changes the answer.
+\end{itemize}
+
+Policy iteration changed 318, 272, 79 and 14 actions in its first four improvement steps and none in the fifth, about 84 seconds in total. The final policy has the shape of the book's Figure 4.2: move cars to location 2 (busier and with fewer returns) when location 1 has a surplus, and the other way only when location 2 is nearly full and location 1 nearly empty. The optimal values range from about \$421 to \$636.
+\begin{center}
+\includegraphics[width=\linewidth]{jacks_car_rental.png}
+\end{center}
+
+\subsection{The Gambler's Problem (Example 4.3)}
+A gambler with capital $s \in \{1,\dots,99\}$ bets a stake $a \in \{1,\dots,\min(s, 100-s)\}$ on a coin with $P(\text{heads}) = 0.4$, winning or losing the stake. Reaching 100 pays +1, with no discount, so $V(s)$ is the probability of reaching 100 with optimal play. Value iteration converged in 22 sweeps (tolerance $10^{-12}$), giving $V(50) = 0.4$: from 50, the best move is to bet everything once.
+
+Against an unfair coin, \textbf{bold play} is optimal: each extra flip costs you on average, so you want to reach the target in as few flips as possible. This gives the spiky policy with peaks at 25, 50 and 75. Many stakes tie exactly in value, so the policy is not unique; I round the action values and take the smallest of the tied stakes, which gives the stable plot below.
+\begin{center}
+\includegraphics[width=\linewidth]{gamblers_problem.png}
+\end{center}
+
+\section{Week 4: The 15-puzzle with Q-learning}
+\textit{Notebook: \code{04\_15\_puzzle\_q\_learning.ipynb}}
+
+\subsection{The puzzle}
+Fifteen numbered tiles and a blank sit on a $4 \times 4$ board. A move slides a tile next to the blank into it; equivalently, the blank moves up, down, left or right. The goal is tiles 1 to 15 in order with the blank in the bottom-right corner. About $16!/2 \approx 1.05 \times 10^{13}$ boards can be reached.
+
+\textbf{Solvability.} Only half of all arrangements can reach the goal. Count the \emph{inversions} (pairs of tiles in the wrong order when read row by row) and add the row of the blank counted from the bottom. Every move keeps this sum's parity, and the goal's sum is odd, so a board is solvable exactly when the sum is odd. Empirically, 50.2\% of 10,000 random shuffles were solvable.
+
+\subsection{Why a naive approach does not work}
+\begin{itemize}
+\item Starting episodes from a random shuffle would make about half of them impossible to win.
+\item A fully shuffled board is typically 50 or more moves from the goal. A near-random walk of a few hundred moves essentially never lands on the single goal board, so the only reward the agent would ever see is ``every move costs 1'' and it would learn nothing about where the goal is.
+\item With all-zero initial values and \code{argmax}, ties always go to the first action, so on every new board the agent would keep trying the same move, including impossible ones.
+\end{itemize}
+The design below avoids all three.
+
+\subsection{The design}
+\begin{enumerate}
+\item \textbf{Solvable starts:} scramble the solved board with $k$ random legal moves (never undoing the previous one). Every start is solvable and at most $k$ moves from the goal.
+\item \textbf{Curriculum:} train on $k = 1$ first, then raise $k$ one level at a time up to 14. At level $k$, starts use between 1 and $k$ moves, so earlier levels keep being refreshed. 25,000 episodes per level, each capped at $4k + 10$ moves. The idea is that the agent always starts close enough to actually reach the goal, and knowledge of ``how far from solved'' spreads backwards from the goal one move at a time.
+\item \textbf{Q-learning update:} reward $-1$ per move, $\gamma = 1$, $\alpha = 0.5$,
+\[
+Q(s,a) \leftarrow Q(s,a) + \alpha\big[-1 + \max_{a'} Q(s',a') - Q(s,a)\big],
+\]
+except that when $s'$ is the goal the target is just $-1$. With this reward, $-Q(s,a)$ estimates the number of moves still needed.
+\item \textbf{Pessimistic start values:} unseen state-action pairs start at $-100$. With optimistic zeros, the greedy policy at test time is drawn towards moves it has never tried and wanders off; with $-100$ it follows only moves it has learned lead somewhere.
+\item \textbf{Details:} only legal moves, random tie-breaking, $\epsilon = 0.2$ exploration during training and purely greedy play at test time. The Q-table is a dictionary keyed by the board, filled lazily.
+\end{enumerate}
+
+\textbf{The yardstick: A* search.} To judge solution quality, each test board is also solved optimally by A* with the Manhattan-distance heuristic (sum over tiles of the grid distance to its home square). Manhattan distance never overestimates the true number of moves, so A* returns a shortest solution.
+
+\subsection{Results}
+Training takes about 10 seconds and ends with 656,455 boards in the table. On 300 fresh scrambles per depth (greedy policy, move cap $4k + 10$):
+\begin{center}
+\begin{tabular}{rrr}
+\toprule
+Scramble depth & Solved & Agent moves / optimal moves (solved boards) \\
+\midrule
+4 & 100.0\% & 1.000 \\
+8 & 100.0\% & 1.001 \\
+10 & 98.0\% & 1.005 \\
+12 & 65.3\% & 1.011 \\
+14 & 22.0\% & 1.056 \\
+16 & 11.3\% & 1.085 \\
+20 & 4.0\% & 1.106 \\
+30 & 0.0\% & n/a \\
+\bottomrule
+\end{tabular}
+\end{center}
+\begin{center}
+\includegraphics[width=0.49\linewidth]{puzzle_learning_curve.png}\hfill
+\includegraphics[width=0.49\linewidth]{puzzle_final_eval.png}
+\end{center}
+The learning curve shows the curriculum working: each depth becomes solvable only once training has reached it. An example from the notebook: a board scrambled 10 moves from the goal is solved by the agent in 10 moves, the same as the optimal A* solution.
+
+\subsection{What the results mean}
+\begin{itemize}
+\item \textbf{Near the goal the agent is essentially perfect}, both in success rate and in solution length.
+\item \textbf{Beyond its training depth it fails.} A table only knows boards it has visited, and the number of boards within $d$ moves roughly doubles with every extra move. Most boards at depth 20 have never been seen, and the table has no way to generalise from similar boards. This is the core limitation of tabular RL, not a bug.
+\item \textbf{Scaling up needs function approximation:} a value function that generalises across boards, such as a linear model on features like Manhattan distance, or a neural network. DeepCubeA (Agostinelli et al., 2019) trains a deep network backwards from the goal in the same curriculum spirit and uses it as the heuristic inside a weighted A* search; on the 15-puzzle it finds a shortest solution more than 90\% of the time.
+\item A* with Manhattan distance already solves these scrambles optimally. The point of the project is to see an agent discover the values by itself from reward alone, not to beat classical search.
+\end{itemize}
+
+\section{Explaining this project in an interview}
+
+\textbf{Thirty-second version.} ``I implemented the basic RL toolkit from scratch: bandit exploration strategies, MDP models, policy and value iteration, and Q-learning. The final part was a 15-puzzle agent. Random shuffles are half unsolvable and leave the reward too far away to ever be found, so I trained it on solvable scrambles with a curriculum. It solves 98\% of 10-move scrambles in almost optimal moves, and I can explain why a lookup table cannot go much further.''
+
+\textbf{Questions to be ready for.}
+\begin{itemize}
+\item \emph{Why does greedy fail on bandits?} It never revisits arms that looked bad early, so a single unlucky first reward can hide the best arm forever.
+\item \emph{$\epsilon$-greedy or UCB?} UCB explores where it is uncertain instead of at random, so it wastes fewer pulls on arms known to be bad; $\epsilon$-greedy is simpler and copes better with non-stationary or very large problems.
+\item \emph{Why does policy iteration terminate?} Each improvement step gives a policy at least as good as before (policy improvement theorem), there are finitely many deterministic policies, and the loop stops when no action changes.
+\item \emph{Policy iteration versus value iteration?} Policy iteration does full evaluations and needs few outer iterations; value iteration does one cheap sweep per iteration and needs more of them. Both converge to the optimal value function for $\gamma < 1$, or for episodic problems like the Gambler's.
+\item \emph{Why is Q-learning off-policy?} Its target uses $\max_{a'} Q(s',a')$, the value of the greedy action, whatever the exploring behaviour policy actually does next.
+\item \emph{Why did the curriculum matter?} With reward only at the goal, the agent must reach the goal to learn anything. Starting close guarantees that, and values then propagate backwards to deeper boards.
+\item \emph{How would you solve fully shuffled boards?} Replace the table with a learned value function that generalises (features or a neural network) and use it as a heuristic for search, as DeepCubeA does; or simply use IDA* with a pattern-database heuristic.
+\end{itemize}
+
+\section*{References}
+\begin{itemize}
+\item R.\ S.\ Sutton and A.\ G.\ Barto, \emph{Reinforcement Learning: An Introduction}, 2nd ed., MIT Press, 2018. Chapters 2 and 4, Examples 4.2 and 4.3.
+\item M.\ Morales, \emph{Grokking Deep Reinforcement Learning}, Manning, 2020. Chapter 2.
+\item F.\ Agostinelli, S.\ McAleer, A.\ Shmakov and P.\ Baldi, ``Solving the Rubik's cube with deep reinforcement learning and search'', \emph{Nature Machine Intelligence}, 2019.
+\item Gymnasium documentation, \code{FrozenLake-v1}.
+\end{itemize}
+
+\end{document}
